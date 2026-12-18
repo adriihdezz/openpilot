@@ -145,6 +145,26 @@ class ModelRenderer(Widget):
     self._acceleration_x = np.array(model.acceleration.x, dtype=np.float32)
     self._lane_draw_distance = float(model.position.x[-1]) if len(model.position.x) else 0.
     self._use_parallax_plan(model.parallaxPlan)
+    self._use_parallax_lanes(model.parallaxLanes)
+
+  def _use_parallax_lanes(self, lanes):
+    """Draw the Parallax head's own lane lines and road edges instead of Big's when modeld sends them. Only the drawing changes."""
+    x = np.array(lanes.x, dtype=np.float32)
+    n = len(x)
+    lane_y, lane_probs = np.array(lanes.laneY, dtype=np.float32), np.array(lanes.laneProbs, dtype=np.float32)
+    edge_y, edge_std = np.array(lanes.edgeY, dtype=np.float32), np.array(lanes.edgeStd, dtype=np.float32)
+    if n < 2 or len(lane_y) != 4 * n or len(lane_probs) != 4 or len(edge_y) != 2 * n or len(edge_std) != 2 * n:
+      return
+    if not np.isfinite(np.r_[x, lane_y, lane_probs, edge_y, edge_std]).all() or not (np.diff(x) > 0).all():
+      return
+    if any(line.raw_points.shape[0] == 0 for line in self._lane_lines + self._road_edges):
+      return
+    # the head's y at Big's points out to its last distance, smooth between its points; Big's road height
+    for line, y in zip(self._lane_lines + self._road_edges, np.r_[lane_y, edge_y].reshape(6, n), strict=True):
+      near = line.raw_points[line.raw_points[:, 0] <= x[-1]]
+      line.raw_points = np.column_stack((near[:, 0], monotone_cubic(x, y, near[:, 0]), near[:, 2])).astype(np.float32)
+    self._lane_line_probs = lane_probs
+    self._road_edge_stds = edge_std.reshape(2, n)[:, 0]
 
   def _use_parallax_plan(self, plan):
     """Draw the Parallax head's own plan instead of Big's path when modeld sends one. Only the drawing changes."""

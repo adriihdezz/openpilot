@@ -1100,6 +1100,19 @@ struct ModelDataV2 {
     heading @5 :List(Float32);
   }
 
+  # Parallax head's own lane lines and road edges (it predicts Big's), for the UI only: nothing in controls reads it
+  parallaxLanes @29 :ParallaxLanes;
+
+  struct ParallaxLanes {
+    # distances ahead (m), then per line or edge one y (m, right) and std (m) per distance, lines far left to far right
+    x @0 :List(Float32);
+    laneY @1 :List(Float32);
+    laneStd @2 :List(Float32);
+    laneProbs @3 :List(Float32);
+    edgeY @4 :List(Float32);
+    edgeStd @5 :List(Float32);
+  }
+
   lateralPlannerSolutionDEPRECATED @25: Deprecated.LateralPlannerSolution;
   leadsDEPRECATED @11 :List(LeadDataV2DEPRECATED);
 

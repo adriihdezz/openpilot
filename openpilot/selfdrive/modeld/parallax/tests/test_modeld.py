@@ -36,7 +36,7 @@ def frame_events(state, publish, row, index, speed, curvature, left=False, right
   model.logMonoTime = driving.logMonoTime = t
   modeld.fill_model_msg(model, outputs, fallback, publish, index, index, index, 0., t, 0., valid)
   model.modelV2.big = True
-  car = SimpleNamespace(vEgo=speed, leftBlinker=left, rightBlinker=right)
+  car = SimpleNamespace(vEgo=speed, leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False)
   model.modelV2.action = modeld.parallax_action(state.parallax_runner, model.modelV2, state.parallax_row, car, curvature, fallback, valid)
   modeld.fill_driving_model_data(driving, model)
   return model, driving

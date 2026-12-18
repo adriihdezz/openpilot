@@ -46,7 +46,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
                                                      get_lane_center_curvature, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.parallax.context.runtime import Context as ParallaxContext
-from openpilot.selfdrive.modeld.parallax.heads.head import Head as ParallaxHead
+from openpilot.selfdrive.modeld.parallax.heads.head import LANE_DISTANCES, Head as ParallaxHead
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, STOCK, WIDTH
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
@@ -207,7 +207,7 @@ PARALLAX_MODEL_PATH = MODELS_DIR / 'big_driving_parallax_tinygrad.pkl'
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
 # one predictor instead of the three-seed average, to stay inside the 50 ms frame budget
-PARALLAX_SEEDS = (43,)
+PARALLAX_SEEDS = (11,)
 
 
 def replay_graph(chestnut: bool):
@@ -238,6 +238,7 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
   speed = max(0., car_state.vEgo)
   # a skipped frame: the context bridges short gaps and restarts after longer ones
   if valid and row is not None and math.isfinite(speed) and math.isfinite(curvature):
+    runner.context.blindspot = (bool(car_state.leftBlindspot), bool(car_state.rightBlindspot))
     try:
       result = runner.step_output(model_v2.frameId, model_v2.timestampEof, speed, curvature,
                                   car_state.leftBlinker, car_state.rightBlinker, row)
@@ -249,17 +250,23 @@ def parallax_action(runner, model_v2, row, car_state, curvature, fallback, valid
         PARALLAX_LOG_TIME[0] = now
         cloudlog.exception('Parallax replay frame rejected')
   if result is not None:
-    runner.last_action, runner.last_plan, runner.held = result.as_action(), result.ui_plan(), 0
+    runner.last_action, runner.last_plan, runner.last_lanes, runner.held = result.as_action(), result.ui_plan(), result.lanes, 0
   elif runner.last_action is not None and runner.held < PARALLAX_MAX_BRIDGE:
     # hold v3's last command through a short skip, switching to the old fit for one frame jerks the wheel
     runner.held += 1
   else:
-    runner.last_action = runner.last_plan = None
+    runner.last_action = runner.last_plan = runner.last_lanes = None
     return fallback
   if runner.last_plan is not None:
     # only the UI reads this field
     t, x, y, plan_speed, accel, heading = runner.last_plan.T.tolist()
     model_v2.parallaxPlan = {'t': t, 'x': x, 'y': y, 'speed': plan_speed, 'accel': accel, 'heading': heading}
+  if runner.last_lanes is not None:
+    # only the UI reads this field
+    lanes = runner.last_lanes
+    model_v2.parallaxLanes = {'x': list(LANE_DISTANCES), 'laneY': lanes['lane_y'].ravel().tolist(),
+                              'laneStd': lanes['lane_std'].ravel().tolist(), 'laneProbs': lanes['lane_prob'].tolist(),
+                              'edgeY': lanes['edge_y'].ravel().tolist(), 'edgeStd': lanes['edge_std'].ravel().tolist()}
   return log.ModelDataV2.Action(**runner.last_action, actionAcceleration=fallback.actionAcceleration)
 
 

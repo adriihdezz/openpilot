@@ -76,6 +76,8 @@ class Context:
     self.max_bridge = max_bridge
     # traffic side, as driverMonitoringState.isRHD. Training gives 0 for left-hand drive, 1 for right-hand drive
     self.rhd = False
+    # the car's blind-spot flags (carState.leftBlindspot, rightBlindspot), read at each step
+    self.blindspot = (False, False)
     self.reset()
 
   def reset(self):
@@ -86,6 +88,7 @@ class Context:
     self.views = deque(maxlen=4)
     self.motion = deque(maxlen=27)
     self.tokens = deque(maxlen=31)
+    self.spots = deque(maxlen=31)
     self.side = self.lamp_ticks = 0
     self.lamp_distance = self.previous_speed = 0.
     self.source_frame = self.source_timestamp_ns = None
@@ -112,6 +115,7 @@ class Context:
     path = np.column_stack((POWERS[:, 1:] @ poly[1, 1:], np.linalg.norm(velocity, axis=1) - v,
                             np.degrees(np.arctan2(velocity[:, 1], np.maximum(velocity[:, 0], 1.)))))
     self.tokens.append(np.r_[v, velocity_change, np.degrees(dh), lanes, path.ravel(), lamps, v * dh])
+    self.spots.append([float(self.blindspot[0]), float(self.blindspot[1])])
 
   def _inputs(self):
     states = np.asarray(self.tokens)[[30, 20, 10, 0]]
@@ -119,7 +123,9 @@ class Context:
     x = np.column_stack(((states - s['center']) / s['scale'],
                          (states[0] - states - s['diffmean']) / s['diffstd'])).clip(-6., 6.).astype(np.float32)
     raw = states[:, 19:23]
-    lamps = np.column_stack((raw[:, 0] < 0, raw[:, 0] > 0, raw[:, 2] / 3., raw[:, 3] / 5., np.full(4, float(self.rhd)))).astype(np.float32)
+    spots = np.asarray(self.spots)[[30, 20, 10, 0]]
+    lamps = np.column_stack((raw[:, 0] < 0, raw[:, 0] > 0, raw[:, 2] / 3., raw[:, 3] / 5., np.full(4, float(self.rhd)),
+                             spots)).astype(np.float32)
     self.source_frame, self.source_timestamp_ns, grid, summary, (idx, mask, delta) = self.views[0]
     visual = (grid - s['grid_mean']) / s['grid_std']
     older, available = self.history.context()

@@ -1,6 +1,7 @@
-"""Parallax Personal v3.7. Wide fleet 20h head plus a personal fine-tune, seed 43, 250 ms wheel target, curvature output for
-low speed, lane-change-only inputs, traffic-side input. A plan branch trained on the head's detached last latent predicts the
-driver's path for the UI."""
+"""Parallax Personal next (L). Wide fleet 20h head plus a personal fine-tune, seed 11, 250 ms wheel target, curvature output
+for low speed, recovery training (displaced-car copies that steer back to the driver's path), trained to predict Big's
+lead, the car's blind-spot flags as inputs, its own lane lines and road edges for the UI, a plan branch on the detached last
+latent predicts the driver's path for the UI, lane-change-only inputs, traffic-side input."""
 from functools import lru_cache
 import hashlib
 import io
@@ -9,13 +10,15 @@ from pathlib import Path
 import numpy as np
 
 WEIGHTS = Path(__file__).with_name("parallax_v2.npz")
-SHA256 = "a3fcb5992742fc924e110f802cd9a598d3c1ffdbd0b585837e4297767b18c4bc"
-SIGNATURE = "6e2d747b1a0a1d2b755dadc56753c9b0df7a5996d5ec24fbe9f778e5ade1473b"
-SEEDS = (43,)
+SHA256 = "0f4dce736a0552c9e6187ceba1e3fdb82004917491fc29af63d9243e5a1b7e6d"
+SIGNATURE = "4db7266ebe31d1ebea8b4d24570875a321abcaae5d055670ef3e691c5d5917ff"
+SEEDS = (11,)
 OUTPUTS = ("accel", "yawrate", "lateral", "side", "dv", "heading")
 INPUTS = ("x", "valid", "sig", "summary", "grid", "older", "available", "cells", "history")
-SHAPES = ((4, 40), (4,), (4, 5), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
+SHAPES = ((4, 40), (4,), (4, 7), (64,), (32, 512), (6, 72), (6,), (8, 128, 36), (8,))
 PLAN_CHANNELS = ("x", "y", "speed", "accel", "heading")
+# distances (m) of the head's lane line and road edge outputs, Big's X_IDXS 0, 6, 10, 14, 18
+LANE_DISTANCES = (0., 6.75, 18.75, 36.75, 60.75)
 
 
 @lru_cache(maxsize=1)
@@ -71,7 +74,7 @@ def _inputs(args):
 class Head:
   """One observation per call. The leading dimension inside the network indexes ensemble seeds.
 
-  seeds: which of SEEDS to run and average. This bundle contains only seed 43."""
+  seeds: which of SEEDS to run and average. This bundle contains only seed 11."""
   def __init__(self, seeds=SEEDS):
     p = weights()
     idx = [SEEDS.index(seed) for seed in seeds]
@@ -81,7 +84,8 @@ class Head:
     self.linear = {k[:-7]: (v.transpose(0, 2, 1), p.get(k[:-7]+".bias")) for k, v in p.items()
                    if k.endswith(".weight") and v.ndim == 3}
     self.has_plan = "plan_head.1" in self.linear
-    self.plan = None
+    self.has_lanes = "lanedec.body.0" in self.linear
+    self.plan = self.lane_out = None
 
   def _fc(self, name, x):
     w, b = self.linear[name]
@@ -147,6 +151,8 @@ class Head:
       raise ValueError("Nonfinite Parallax forecast")
     if self.has_plan:
       self.plan = fc("plan_head.3", _silu(fc("plan_head.1", self._norm("plan_head.0", features))))[:, 0].mean(axis=0)
+    if self.has_lanes:
+      self.lane_out = fc("lanedec.body.2", _silu(fc("lanedec.body.0", self._norm("lanedec.norm", features))))[:, 0].mean(axis=0)
     return out[:, 0]
 
   def predict(self, x, valid, sig, summary, grid, older, available, cells, history):
@@ -155,7 +161,7 @@ class Head:
     Yaw is the wheel-equivalent rate at 250 ms and column 2 the curvature of the same wheel target. Other near targets cover
     0.5 s, far targets 2 s."""
     values = _inputs((x, valid, sig, summary, grid, older, available, cells, history))
-    self.plan = None
+    self.plan = self.lane_out = None
     return self._raw(*values).mean(axis=0) * self.scale
 
   def path(self, speed):
@@ -173,3 +179,21 @@ class Head:
     if not np.isfinite(out).all():
       raise ValueError("Nonfinite Parallax plan")
     return np.column_stack((horizons, out)).astype(np.float32)
+
+  def lanes(self):
+    """The last predict() call's lane lines and road edges (Big's, predicted by the head), or None without lane weights.
+
+    Returns a dict of float32 arrays at LANE_DISTANCES ahead of the camera: lane_y [4, 5] and lane_std [4, 5] for the far left,
+    left, right and far right lines, lane_prob [4], edge_y [2, 5] and edge_std [2, 5] for the left and right road edges.
+    y is positive right, in m."""
+    if self.lane_out is None:
+      return None
+    p = self.params
+    n = len(LANE_DISTANCES)
+    reg = self.lane_out[:-4] * p["lane_norm_std"] + p["lane_norm_mean"]
+    out = {"lane_y": reg[:4 * n].reshape(4, n), "lane_std": np.exp(reg[4 * n:8 * n]).reshape(4, n),
+           "edge_y": reg[8 * n:10 * n].reshape(2, n), "edge_std": np.exp(reg[10 * n:12 * n]).reshape(2, n),
+           "lane_prob": 1. / (1. + np.exp(-self.lane_out[-4:]))}
+    if not all(np.isfinite(v).all() for v in out.values()):
+      raise ValueError("Nonfinite Parallax lanes")
+    return {k: v.astype(np.float32) for k, v in out.items()}

@@ -32,6 +32,8 @@ class Forecast:
   source_timestamp_ns: int
   # the head's own plan of the driver's path, heads.head.Head.path, None without plan weights
   plan: np.ndarray | None = None
+  # the head's own lane lines and road edges, heads.head.Head.lanes, None without lane weights. Only the UI reads them
+  lanes: dict | None = None
 
   def ui_plan(self):
     """The head's plan moved to Big's plan point, so it starts where Big's path starts. Columns as Head.path."""
@@ -72,12 +74,14 @@ class ParallaxRunner:
     self.heads = Head() if heads is None else heads
     self.last_action = None  # the last forecast's controls, modeld holds them through short skips
     self.last_plan = None  # the last forecast's Forecast.ui_plan, held with the controls
+    self.last_lanes = None  # the last forecast's Forecast.lanes, held with the controls
     self.held = 0
 
   def reset(self):
     self.context.reset()
     self.last_action = None
     self.last_plan = None
+    self.last_lanes = None
     self.held = 0
 
   def step(self, frame_id, timestamp_ns, speed, curvature, left, right, lanes, path, visual, early, off_summary, *, prefix=False):
@@ -102,8 +106,9 @@ class ParallaxRunner:
       from_curvature = np.deg2rad(prediction[2] / 2.)
       desired_curvature = float(blend * from_curvature + (1. - blend) * from_yaw) if speed > MIN_STEER_SPEED else 0.
       plan = self.heads.path(speed)
+      lanes = self.heads.lanes() if hasattr(self.heads, 'lanes') else None
       return Forecast(prediction, acceleration, desired_curvature, should_stop(speed, acceleration),
-                      self.context.source_frame, self.context.source_timestamp_ns, plan)
+                      self.context.source_frame, self.context.source_timestamp_ns, plan, lanes)
     except Exception:
       self.reset()
       raise
